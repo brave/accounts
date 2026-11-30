@@ -85,7 +85,7 @@ func (suite *AuthTestSuite) SetupTest() {
 	_, err = opaqueService.SetupPasswordFinalize(suite.account.Email, registrationRec)
 	suite.Require().NoError(err)
 
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	suite.SetupRouter()

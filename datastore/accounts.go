@@ -183,11 +183,15 @@ func (d *Datastore) MaybeUpdateAccountLastUsed(accountID uuid.UUID, lastUsedTime
 	return nil
 }
 
-func (d *Datastore) UpdateAccountLastEmailVerifiedAt(accountID uuid.UUID) error {
-	result := d.DB.Model(&Account{}).
-		Where("id = ?", accountID).
-		Update("last_email_verified_at", time.Now().UTC())
+func (d *Datastore) UpdateAccountLastEmailVerifiedAt(accountID uuid.UUID, intent string) error {
+	query := d.DB.Model(&Account{}).Where("id = ?", accountID)
+	// Only registration verifications may verify an unverified account; other
+	// intents may only refresh the timestamp of an already verified account.
+	if intent != RegistrationIntent {
+		query = query.Where("last_email_verified_at IS NOT NULL")
+	}
 
+	result := query.Update("last_email_verified_at", time.Now().UTC())
 	if result.Error != nil {
 		return fmt.Errorf("error updating account last verification time: %w", result.Error)
 	}

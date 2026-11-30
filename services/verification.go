@@ -183,7 +183,7 @@ func (vs *VerificationService) CompleteVerification(verification *datastore.Veri
 	}
 
 	if account != nil && verification.Service == util.AccountsServiceName {
-		if err = vs.datastore.UpdateAccountLastEmailVerifiedAt(account.ID); err != nil {
+		if err = vs.datastore.UpdateAccountLastEmailVerifiedAt(account.ID, verification.Intent); err != nil {
 			return nil, err
 		}
 	}
