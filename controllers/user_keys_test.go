@@ -35,12 +35,12 @@ func (suite *UserKeysTestSuite) SetupTest() {
 
 	suite.account, err = suite.ds.GetOrCreateAccount("test@example.com")
 	suite.Require().NoError(err)
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	otherAccount, err := suite.ds.GetOrCreateAccount("test2@example.com")
 	suite.Require().NoError(err)
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(otherAccount.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(otherAccount.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	otherTestKey := datastore.DBUserKey{
