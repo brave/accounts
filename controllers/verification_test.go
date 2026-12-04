@@ -334,6 +334,29 @@ func (suite *VerificationTestSuite) TestVerifyCompleteNonAccountsServiceDoesNotU
 	suite.Nil(updatedAccount.LastEmailVerifiedAt)
 }
 
+func (suite *VerificationTestSuite) TestVerifyCompleteVerificationIntentDoesNotVerifyUnverifiedAccount() {
+	email := "test@example.com"
+	account, err := suite.ds.GetOrCreateAccount(email)
+	suite.Require().NoError(err)
+	suite.Nil(account.LastEmailVerifiedAt)
+
+	verification, _, err := suite.verificationService.InitializeVerification(
+		suite.T().Context(),
+		email,
+		datastore.VerificationIntent,
+		util.AccountsServiceName,
+		nil,
+	)
+	suite.Require().NoError(err)
+
+	_, err = suite.verificationService.CompleteVerification(verification, verification.Code, "test-user-agent")
+	suite.Require().NoError(err)
+
+	updatedAccount, err := suite.ds.GetAccount(nil, email)
+	suite.Require().NoError(err)
+	suite.Nil(updatedAccount.LastEmailVerifiedAt)
+}
+
 func (suite *VerificationTestSuite) TestVerifyResult() {
 	suite.sesMock.On("SendVerificationEmail", mock.Anything, "test@example.com", mock.Anything, "en-US").Return(nil).Once()
 
@@ -480,7 +503,7 @@ func (suite *VerificationTestSuite) TestVerifyInitChangePasswordRequiresAuth() {
 	email := "test@example.com"
 	account, err := suite.ds.GetOrCreateAccount(email)
 	suite.Require().NoError(err)
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	// Test change_password intent without auth - should fail with ErrIntentNotAllowed

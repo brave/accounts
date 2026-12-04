@@ -97,7 +97,7 @@ func (suite *AccountsTestSuite) createAuthSession() (string, *datastore.Account)
 	// Create test account
 	account, err := suite.ds.GetOrCreateAccount("test@example.com")
 	suite.Require().NoError(err)
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	// Create test account session
@@ -322,7 +322,7 @@ func (suite *AccountsTestSuite) TestRegistrationAccountAlreadyExists() {
 	// Create an existing verified account
 	account, err := suite.ds.GetOrCreateAccount(email)
 	suite.Require().NoError(err)
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	registrationReq := suite.opaqueClient.RegistrationInit([]byte("testtest1"))

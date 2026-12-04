@@ -39,7 +39,7 @@ func (suite *MiddlewareTestSuite) SetupTest() {
 	suite.account, err = suite.ds.GetOrCreateAccount("test@example.com")
 	suite.Require().NoError(err)
 
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 }
 
@@ -124,7 +124,7 @@ func (suite *MiddlewareTestSuite) TestAuthMiddleware() {
 	resp = util.ExecuteTestRequest(req, mw(handler))
 	suite.Equal(http.StatusUnauthorized, resp.Code)
 
-	err = suite.ds.UpdateAccountLastEmailVerifiedAt(session.AccountID)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(session.AccountID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
 
 	// test expired child token
