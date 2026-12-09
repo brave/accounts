@@ -11,7 +11,6 @@ import (
 	"github.com/brave/accounts/datastore"
 	"github.com/brave/accounts/util"
 	"github.com/bytemare/ecc"
-	"github.com/bytemare/hash"
 	"github.com/bytemare/opaque"
 	opaqueMsg "github.com/bytemare/opaque/message"
 	"github.com/google/uuid"
@@ -21,12 +20,6 @@ const (
 	opaqueSecretKeyEnv  = "OPAQUE_SECRET_KEY"
 	opaquePublicKeyEnv  = "OPAQUE_PUBLIC_KEY"
 	opaqueFakeRecordEnv = "OPAQUE_FAKE_RECORD"
-	// seedLength is the default length in bytes used for seeds (internal.SeedLength from opaque)
-	seedLength = 32
-	// deriveKeyPairTag is the OPRF hash-to-scalar dst (tag.DeriveKeyPair from opaque)
-	deriveKeyPairTag = "OPAQUE-DeriveKeyPair"
-	// expandOPRFTag is the tag for KDF expand (tag.ExpandOPRF from opaque)
-	expandOPRFTag = "OprfKey"
 )
 
 var (
@@ -160,15 +153,10 @@ func (o *OpaqueService) DeriveOPRFClientKey(credentialIdentifier string, oprfSee
 		return nil, *seedID, ErrOPRFSeedNotAvailable
 	}
 
-	// Derive client-specific OPRF key using KDF.Expand and OPRF.DeriveKey
-	// This matches the logic in opaque/server.go deriveOPRFKey
-	kdf := hash.FromCrypto(o.Config.KDF).GetHashFunction()
-	info := append([]byte(credentialIdentifier), []byte(expandOPRFTag)...)
-	seed, err := kdf.HKDFExpand(globalSeed, info, seedLength)
+	clientKey, err := o.Config.DeriveClientOPRFKey(globalSeed, []byte(credentialIdentifier))
 	if err != nil {
 		return nil, *seedID, err
 	}
-	clientKey := o.Config.OPRF.OPRF().DeriveKey(seed, []byte(deriveKeyPairTag))
 
 	return clientKey, *seedID, nil
 }
