@@ -389,7 +389,8 @@ func (suite *AuthTestSuite) TestAuthLoginFinalizeFailsAfterPasswordChange() {
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
 
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         suite.account.Email,
@@ -407,12 +408,12 @@ func (suite *AuthTestSuite) TestAuthLoginFinalizeFailsAfterPasswordChange() {
 
 	changeClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
-	registrationReq := changeClient.RegistrationInit([]byte("newpassword"))
+	registrationReq, err := changeClient.RegistrationInit([]byte("newpassword"))
+	suite.Require().NoError(err)
 	registrationResp, err := suite.opaqueService.SetupPasswordInit(suite.account.Email, registrationReq, "127.0.0.1:12345")
 	suite.Require().NoError(err)
-	registrationRec, _ := changeClient.RegistrationFinalize(registrationResp, opaque.ClientRegistrationFinalizeOptions{
-		ClientIdentity: []byte(suite.account.Email),
-	})
+	registrationRec, _, err := changeClient.RegistrationFinalize(registrationResp, []byte(suite.account.Email), nil)
+	suite.Require().NoError(err)
 	_, err = suite.opaqueService.SetupPasswordFinalize(suite.account.Email, registrationRec)
 	suite.Require().NoError(err)
 
