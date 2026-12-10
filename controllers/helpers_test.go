@@ -27,11 +27,15 @@ func initKeyServiceForTest(t *testing.T, keyServiceDs **datastore.Datastore, ds 
 		PublicKey: jwtKey.PublicKey,
 	}).Error)
 
-	keyServiceJwtService, err := services.NewJWTService(*keyServiceDs, true)
+	initKeyServiceRouterForTest(t, *keyServiceDs)
+}
+
+func initKeyServiceRouterForTest(t *testing.T, keyServiceDs *datastore.Datastore) {
+	keyServiceJwtService, err := services.NewJWTService(keyServiceDs, true)
 	require.NoError(t, err)
-	keyServiceOpaqueService, err := services.NewOpaqueService(*keyServiceDs, true)
+	keyServiceOpaqueService, err := services.NewOpaqueService(keyServiceDs, true)
 	require.NoError(t, err)
-	keyServiceTwoFAService := services.NewTwoFAService(*keyServiceDs, true)
+	keyServiceTwoFAService := services.NewTwoFAService(keyServiceDs, true)
 	serverKeysController := controllers.NewServerKeysController(keyServiceOpaqueService, keyServiceJwtService, keyServiceTwoFAService)
 
 	util.TestKeyServiceRouter = chi.NewRouter()
