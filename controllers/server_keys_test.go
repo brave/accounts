@@ -103,7 +103,7 @@ func (suite *ServerKeysTestSuite) TestDeriveOPRFKey() {
 	firstSeed, err := hex.DecodeString(firstResp.ClientKey)
 	suite.Require().NoError(err)
 	suite.NotEmpty(firstSeed)
-	suite.Equal(1, firstResp.SeedID)
+	suite.Equal(2, firstResp.SeedID)
 
 	// Second call with same credential ID
 	req = util.CreateJSONTestRequest("/v2/server_keys/oprf_seed", body)
@@ -117,7 +117,7 @@ func (suite *ServerKeysTestSuite) TestDeriveOPRFKey() {
 	secondSeed, err := hex.DecodeString(secondResp.ClientKey)
 	suite.Require().NoError(err)
 	suite.NotEmpty(secondSeed)
-	suite.Equal(1, secondResp.SeedID)
+	suite.Equal(2, secondResp.SeedID)
 
 	// Verify both calls return same result
 	suite.Equal(firstSeed, secondSeed)
@@ -135,7 +135,7 @@ func (suite *ServerKeysTestSuite) TestDeriveOPRFKey() {
 	thirdSeed, err := hex.DecodeString(thirdResp.ClientKey)
 	suite.Require().NoError(err)
 	suite.NotEmpty(thirdSeed)
-	suite.Equal(1, thirdResp.SeedID)
+	suite.Equal(2, thirdResp.SeedID)
 
 	// Verify different credential ID produces different result
 	suite.NotEqual(firstSeed, thirdSeed)
@@ -144,7 +144,7 @@ func (suite *ServerKeysTestSuite) TestDeriveOPRFKey() {
 func (suite *ServerKeysTestSuite) TestDeriveOPRFKeyWithSeedID() {
 	body := controllers.OPRFSeedRequest{
 		CredentialIdentifier: "test@example.com",
-		SeedID:               &[]int{1}[0],
+		SeedID:               &[]int{2}[0],
 		IP:                   "127.0.0.1",
 	}
 
@@ -159,7 +159,7 @@ func (suite *ServerKeysTestSuite) TestDeriveOPRFKeyWithSeedID() {
 	decodedSeed, err := hex.DecodeString(parsedResp.ClientKey)
 	suite.NoError(err)
 	suite.NotEmpty(decodedSeed)
-	suite.Equal(1, parsedResp.SeedID)
+	suite.Equal(2, parsedResp.SeedID)
 }
 
 func (suite *ServerKeysTestSuite) TestUnauthorizedAccess() {

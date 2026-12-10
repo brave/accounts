@@ -1,9 +1,11 @@
 package services
 
 import (
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,12 +16,20 @@ import (
 	"github.com/bytemare/opaque"
 	opaqueMsg "github.com/bytemare/opaque/message"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/hkdf"
 )
 
 const (
 	opaqueSecretKeyEnv  = "OPAQUE_SECRET_KEY"
 	opaquePublicKeyEnv  = "OPAQUE_PUBLIC_KEY"
 	opaqueFakeRecordEnv = "OPAQUE_FAKE_RECORD"
+	// legacyOPRFSeedID is the seed whose client OPRF keys were derived by the key
+	// service with the non-RFC derivation (no "OprfKey" suffix in the HKDF info).
+	legacyOPRFSeedID = 1
+	// clientSeedLength and deriveKeyPairTag mirror internal.SeedLength
+	// and tag.DeriveKeyPair from opaque.
+	clientSeedLength = 32
+	deriveKeyPairTag = "OPAQUE-DeriveKeyPair"
 )
 
 var (
@@ -33,6 +43,7 @@ type OpaqueService struct {
 	Config            *opaque.Configuration
 	fakeRecordEnabled bool
 	keyServiceClient  *util.KeyServiceClient
+	isKeyService      bool
 	server            *opaque.Server
 }
 
@@ -132,6 +143,7 @@ func NewOpaqueService(ds *datastore.Datastore, isKeyService bool) (*OpaqueServic
 		Config:            config,
 		fakeRecordEnabled: fakeRecordEnabled,
 		keyServiceClient:  keyServiceClient,
+		isKeyService:      isKeyService,
 		server:            server,
 	}, nil
 }
@@ -153,12 +165,28 @@ func (o *OpaqueService) DeriveOPRFClientKey(credentialIdentifier string, oprfSee
 		return nil, *seedID, ErrOPRFSeedNotAvailable
 	}
 
-	clientKey, err := o.Config.DeriveClientOPRFKey(globalSeed, []byte(credentialIdentifier))
+	var clientKey *ecc.Scalar
+	var err error
+	if o.isKeyService && *seedID == legacyOPRFSeedID {
+		clientKey, err = o.deriveLegacyOPRFClientKey(globalSeed, credentialIdentifier)
+	} else {
+		clientKey, err = o.Config.DeriveClientOPRFKey(globalSeed, []byte(credentialIdentifier))
+	}
 	if err != nil {
 		return nil, *seedID, err
 	}
 
 	return clientKey, *seedID, nil
+}
+
+func (o *OpaqueService) deriveLegacyOPRFClientKey(globalSeed []byte, credentialIdentifier string) (*ecc.Scalar, error) {
+	h := hkdf.Expand(sha512.New, globalSeed, []byte(credentialIdentifier))
+	clientSeed := make([]byte, clientSeedLength)
+	if _, err := io.ReadFull(h, clientSeed); err != nil {
+		return nil, fmt.Errorf("failed to derive legacy client seed: %w", err)
+	}
+
+	return o.Config.OPRF.OPRF().DeriveKey(clientSeed, []byte(deriveKeyPairTag)), nil
 }
 
 func (o *OpaqueService) NewElement() *ecc.Element {

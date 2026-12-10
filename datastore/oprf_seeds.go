@@ -18,6 +18,9 @@ type OPRFSeed struct {
 	CreatedAt time.Time `gorm:"<-:false"`
 }
 
+// targetOPRFSeedID is the seed ID that must exist; it is created if missing.
+const targetOPRFSeedID = 2
+
 func (d *Datastore) GetOrCreateOPRFSeeds(seedGenerator func() []byte) (map[int][]byte, error) {
 	var seeds []OPRFSeed
 
@@ -34,19 +37,23 @@ func (d *Datastore) GetOrCreateOPRFSeeds(seedGenerator func() []byte) (map[int][
 			return fmt.Errorf("error fetching OPRF seeds: %w", err)
 		}
 
-		// If no seeds exist, create first one
-		if len(seeds) == 0 {
-			newSeed := OPRFSeed{
-				Seed: seedGenerator(),
+		for _, seed := range seeds {
+			if seed.ID == targetOPRFSeedID {
+				return nil
 			}
-
-			if err := tx.Create(&newSeed).Error; err != nil {
-				return fmt.Errorf("error creating OPRF seed: %w", err)
-			}
-
-			seeds = append(seeds, newSeed)
-			log.Info().Int("seed_id", newSeed.ID).Msg("created initial OPRF seed")
 		}
+
+		newSeed := OPRFSeed{
+			ID:   targetOPRFSeedID,
+			Seed: seedGenerator(),
+		}
+
+		if err := tx.Create(&newSeed).Error; err != nil {
+			return fmt.Errorf("error creating OPRF seed: %w", err)
+		}
+
+		seeds = append(seeds, newSeed)
+		log.Info().Int("seed_id", newSeed.ID).Msg("created target OPRF seed")
 
 		return nil
 	})
