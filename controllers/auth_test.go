@@ -1,9 +1,12 @@
 package controllers_test
 
 import (
+	"crypto/sha512"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/brave/accounts/middleware"
 	"github.com/brave/accounts/services"
 	"github.com/brave/accounts/util"
+	"github.com/bytemare/ecc"
 	"github.com/bytemare/opaque"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -19,6 +23,7 @@ import (
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/suite"
+	"golang.org/x/crypto/hkdf"
 )
 
 type AuthTestSuite struct {
@@ -64,30 +69,34 @@ func (suite *AuthTestSuite) SetupTest() {
 
 	suite.jwtService, err = services.NewJWTService(suite.ds, false)
 	suite.Require().NoError(err)
-	opaqueService, err := services.NewOpaqueService(suite.ds, false)
-	suite.Require().NoError(err)
-	twoFAService := services.NewTwoFAService(suite.ds, false)
-	suite.controller = controllers.NewAuthController(opaqueService, suite.jwtService, twoFAService, suite.ds, &MockSESService{})
+	suite.initServicesAndController()
 
 	suite.account, err = suite.ds.GetOrCreateAccount("test@example.com")
 	suite.Require().NoError(err)
 
-	suite.opaqueService = opaqueService
-	suite.opaqueConfig = opaqueService.Config
+	opaqueService := suite.opaqueService
 	opaqueClient, err := opaque.NewClient(opaqueService.Config)
 	suite.Require().NoError(err)
-	registrationReq := opaqueClient.RegistrationInit([]byte("testtest1"))
+	registrationReq, err := opaqueClient.RegistrationInit([]byte("testtest1"))
+	suite.Require().NoError(err)
 	registrationResp, err := opaqueService.SetupPasswordInit(suite.account.Email, registrationReq, "127.0.0.1:12345")
 	suite.Require().NoError(err)
-	registrationRec, _ := opaqueClient.RegistrationFinalize(registrationResp, opaque.ClientRegistrationFinalizeOptions{
-		ClientIdentity: []byte(suite.account.Email),
-	})
+	registrationRec, _, err := opaqueClient.RegistrationFinalize(registrationResp, []byte(suite.account.Email), nil)
+	suite.Require().NoError(err)
 	_, err = opaqueService.SetupPasswordFinalize(suite.account.Email, registrationRec)
 	suite.Require().NoError(err)
 
 	err = suite.ds.UpdateAccountLastEmailVerifiedAt(suite.account.ID, datastore.RegistrationIntent)
 	suite.Require().NoError(err)
+}
 
+func (suite *AuthTestSuite) initServicesAndController() {
+	opaqueService, err := services.NewOpaqueService(suite.ds, false)
+	suite.Require().NoError(err)
+	twoFAService := services.NewTwoFAService(suite.ds, false)
+	suite.controller = controllers.NewAuthController(opaqueService, suite.jwtService, twoFAService, suite.ds, &MockSESService{})
+	suite.opaqueService = opaqueService
+	suite.opaqueConfig = opaqueService.Config
 	suite.SetupRouter()
 }
 
@@ -112,9 +121,7 @@ func (suite *AuthTestSuite) createLoginFinalizeRequest(opaqueClient *opaque.Clie
 	suite.Require().NoError(err)
 	ke2, err := opaqueClient.Deserialize.KE2(serializedKE2)
 	suite.Require().NoError(err)
-	ke3, _, err := opaqueClient.GenerateKE3(ke2, opaque.GenerateKE3Options{
-		ClientIdentity: []byte(suite.account.Email),
-	})
+	ke3, _, _, err := opaqueClient.GenerateKE3(ke2, []byte(suite.account.Email), nil)
 	suite.Require().NoError(err)
 	serializedKE3 := hex.EncodeToString(ke3.Serialize())
 	return controllers.LoginFinalizeRequest{
@@ -216,7 +223,8 @@ func (suite *AuthTestSuite) performLoginSteps() (*controllers.LoginFinalizeRespo
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
 
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         suite.account.Email,
@@ -257,6 +265,71 @@ func (suite *AuthTestSuite) TestAuthLogin() {
 	suite.Equal(http.StatusOK, resp.Code)
 }
 
+func (suite *AuthTestSuite) TestAuthLoginLegacySeed() {
+	email := "legacy@example.com"
+	account, err := suite.ds.GetOrCreateAccount(email)
+	suite.Require().NoError(err)
+	err = suite.ds.UpdateAccountLastEmailVerifiedAt(account.ID, datastore.RegistrationIntent)
+	suite.Require().NoError(err)
+
+	seedDs := suite.ds
+	if suite.useKeyService {
+		seedDs = suite.keyServiceDs
+	}
+	seed := datastore.OPRFSeed{ID: 1, Seed: suite.opaqueConfig.GenerateOPRFSeed()}
+	suite.Require().NoError(seedDs.DB.Create(&seed).Error)
+
+	// Rebuild services so they load the newly inserted seed
+	if suite.useKeyService {
+		initKeyServiceRouterForTest(suite.T(), suite.keyServiceDs)
+	}
+	suite.initServicesAndController()
+
+	var clientOPRFKey *ecc.Scalar
+	if suite.useKeyService {
+		// Legacy key service derivation: HKDF-Expand without the "OprfKey" suffix
+		h := hkdf.Expand(sha512.New, seed.Seed, []byte(email))
+		clientSeed := make([]byte, 32)
+		_, err = io.ReadFull(h, clientSeed)
+		suite.Require().NoError(err)
+		clientOPRFKey = suite.opaqueConfig.OPRF.OPRF().DeriveKey(clientSeed, []byte("OPAQUE-DeriveKeyPair"))
+	} else {
+		clientOPRFKey, err = suite.opaqueConfig.DeriveClientOPRFKey(seed.Seed, []byte(email))
+		suite.Require().NoError(err)
+	}
+
+	secretKey, err := hex.DecodeString(os.Getenv("OPAQUE_SECRET_KEY"))
+	suite.Require().NoError(err)
+	publicKey, err := hex.DecodeString(os.Getenv("OPAQUE_PUBLIC_KEY"))
+	suite.Require().NoError(err)
+	secretKeyScalar, err := opaque.DeserializeScalar(suite.opaqueConfig.AKE.Group(), secretKey)
+	suite.Require().NoError(err)
+
+	server, err := opaque.NewServer(suite.opaqueConfig)
+	suite.Require().NoError(err)
+	err = server.SetKeyMaterial(&opaque.ServerKeyMaterial{
+		PrivateKey:     secretKeyScalar,
+		PublicKeyBytes: publicKey,
+	})
+	suite.Require().NoError(err)
+
+	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
+	suite.Require().NoError(err)
+	registrationReq, err := opaqueClient.RegistrationInit([]byte("testtest1"))
+	suite.Require().NoError(err)
+	registrationResp, err := server.RegistrationResponse(registrationReq, []byte(email), clientOPRFKey)
+	suite.Require().NoError(err)
+	registrationRec, _, err := opaqueClient.RegistrationFinalize(registrationResp, []byte(email), nil)
+	suite.Require().NoError(err)
+	err = suite.ds.UpdateOpaqueRegistration(account.ID, 1, registrationRec.Serialize())
+	suite.Require().NoError(err)
+
+	suite.account = account
+	finalizeResp, _ := suite.performLoginSteps()
+	suite.NotEmpty(finalizeResp.AuthToken)
+	suite.Equal(email, finalizeResp.Email)
+}
+
 func (suite *AuthTestSuite) TestAuthLogout() {
 	finalizeResp, _ := suite.performLoginSteps()
 	suite.NotEmpty(finalizeResp.AuthToken)
@@ -283,7 +356,8 @@ func (suite *AuthTestSuite) TestAuthLoginNoLoginState() {
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
 
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         suite.account.Email,
@@ -310,7 +384,8 @@ func (suite *AuthTestSuite) TestAuthLoginNonexistentEmail() {
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
 
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         "nonexistent@example.com",
@@ -330,7 +405,8 @@ func (suite *AuthTestSuite) TestAuthLoginEmailNotVerified() {
 	// Attempt to login
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         suite.account.Email,
@@ -349,7 +425,8 @@ func (suite *AuthTestSuite) TestAuthLoginExpiredLoginState() {
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
 
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         suite.account.Email,
@@ -386,7 +463,8 @@ func (suite *AuthTestSuite) TestAuthLoginFinalizeFailsAfterPasswordChange() {
 	opaqueClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
 
-	ke1 := opaqueClient.GenerateKE1([]byte("testtest1"))
+	ke1, err := opaqueClient.GenerateKE1([]byte("testtest1"))
+	suite.Require().NoError(err)
 	serializedKE1 := hex.EncodeToString(ke1.Serialize())
 	loginReq := controllers.LoginInitRequest{
 		Email:         suite.account.Email,
@@ -404,12 +482,12 @@ func (suite *AuthTestSuite) TestAuthLoginFinalizeFailsAfterPasswordChange() {
 
 	changeClient, err := opaque.NewClient(suite.opaqueConfig)
 	suite.Require().NoError(err)
-	registrationReq := changeClient.RegistrationInit([]byte("newpassword"))
+	registrationReq, err := changeClient.RegistrationInit([]byte("newpassword"))
+	suite.Require().NoError(err)
 	registrationResp, err := suite.opaqueService.SetupPasswordInit(suite.account.Email, registrationReq, "127.0.0.1:12345")
 	suite.Require().NoError(err)
-	registrationRec, _ := changeClient.RegistrationFinalize(registrationResp, opaque.ClientRegistrationFinalizeOptions{
-		ClientIdentity: []byte(suite.account.Email),
-	})
+	registrationRec, _, err := changeClient.RegistrationFinalize(registrationResp, []byte(suite.account.Email), nil)
+	suite.Require().NoError(err)
 	_, err = suite.opaqueService.SetupPasswordFinalize(suite.account.Email, registrationRec)
 	suite.Require().NoError(err)
 
