@@ -45,6 +45,8 @@ const (
 	devEndpointsEnabledEnv    = "DEV_ENDPOINTS_ENABLED"
 	allowedOriginsEnv         = "ALLOWED_ORIGINS"
 	environmentEnv            = "ENVIRONMENT"
+
+	readTimeout = 10 * time.Second
 )
 
 func addSwaggerToRouter(r *chi.Mux) {
@@ -54,7 +56,7 @@ func addSwaggerToRouter(r *chi.Mux) {
 }
 
 func listenAndServe(handler http.Handler) {
-	srv := &http.Server{Addr: *listenFlag, Handler: handler}
+	srv := &http.Server{Addr: *listenFlag, Handler: handler, ReadTimeout: readTimeout}
 	shutdownDone := util.SetupGracefulShutdownListener(srv)
 
 	log.Info().Msgf("Server listening on %v", *listenFlag)
@@ -73,6 +75,7 @@ func startKeyService(jwtService *services.JWTService, opaqueService *services.Op
 	r := chi.NewRouter()
 	r.Use(sentryhttp.New(sentryhttp.Options{Repanic: true}).Handle)
 	r.Use(middleware.LoggerMiddleware(prometheusRegistry))
+	r.Use(middleware.BufferBodyMiddleware())
 	r.Mount("/v2/server_keys", serverKeysController.Router(middleware.KeyServiceMiddleware(environment)))
 	addSwaggerToRouter(r)
 
@@ -173,8 +176,9 @@ func main() {
 	accountsController := controllers.NewAccountsController(opaqueService, jwtService, twoFAService, datastore, verificationService, sesService)
 
 	r.Use(sentryhttp.New(sentryhttp.Options{Repanic: true}).Handle)
-	r.Use(chiMiddleware.ClientIPFromXFFTrustedProxies(1))
 	r.Use(middleware.LoggerMiddleware(prometheusRegistry))
+	r.Use(middleware.BufferBodyMiddleware())
+	r.Use(chiMiddleware.ClientIPFromXFFTrustedProxies(1))
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins: allowedOrigins,
 		AllowedMethods: []string{"POST", "GET"},

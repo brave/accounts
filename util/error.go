@@ -55,8 +55,9 @@ var (
 	ErrInvalidToken                 = NewExposedError(14015, "invalid token")
 
 	// Misc errors, prefixed with '15'
-	ErrInvalidServicesKey = NewExposedError(15001, "invalid services key")
-	ErrRateLimitExceeded  = NewExposedError(15002, "rate limit exceeded")
+	ErrInvalidServicesKey  = NewExposedError(15001, "invalid services key")
+	ErrRateLimitExceeded   = NewExposedError(15002, "rate limit exceeded")
+	ErrRequestBodyTooLarge = NewExposedError(15003, "request body too large")
 )
 
 // ExposedError represents an error that is safe to expose to API clients
