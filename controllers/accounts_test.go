@@ -3,7 +3,9 @@ package controllers_test
 import (
 	"encoding/base32"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +92,7 @@ func (suite *AccountsTestSuite) SetupRouter(accountDeletionEnabled bool) {
 	verificationAuthMiddleware := middleware.VerificationAuthMiddleware(suite.jwtService, suite.ds, true)
 	permissiveVerificationAuthMiddleware := middleware.VerificationAuthMiddleware(suite.jwtService, suite.ds, false)
 	suite.router = chi.NewRouter()
+	suite.router.Use(middleware.BufferBodyMiddleware())
 	suite.router.Mount("/v2/accounts", suite.controller.Router(verificationAuthMiddleware, permissiveVerificationAuthMiddleware, authMiddleware, accountDeletionEnabled))
 }
 
@@ -222,6 +225,100 @@ func (suite *AccountsTestSuite) TestResetPassword() {
 	secondAccountKeys, err := suite.ds.GetUserKeys(secondAccount.ID)
 	suite.Require().NoError(err)
 	suite.Equal(2, len(secondAccountKeys), "User keys for second account should NOT be deleted during first account's password reset")
+}
+
+func (suite *AccountsTestSuite) TestPasswordFinalizeVerificationDeletedBeforeBodyReceived() {
+	email := "newuser@example.com"
+	registrationReq, err := suite.opaqueClient.RegistrationInit([]byte("testtest1"))
+	suite.Require().NoError(err)
+
+	req := util.CreateJSONTestRequest("/v2/accounts/password/init", controllers.RegistrationRequest{
+		BlindedMessage:    hex.EncodeToString(registrationReq.Serialize()),
+		SerializeResponse: true,
+		NewAccountEmail:   &email,
+	})
+
+	resp := util.ExecuteTestRequest(req, suite.router)
+	suite.Require().Equal(http.StatusOK, resp.Code)
+
+	var parsedResp controllers.RegistrationResponse
+	util.DecodeJSONTestResponse(suite.T(), resp.Body, &parsedResp)
+	suite.Require().NotNil(parsedResp.VerificationToken)
+	token := *parsedResp.VerificationToken
+
+	verificationID, err := suite.jwtService.ValidateVerificationToken(token)
+	suite.Require().NoError(err)
+
+	serializedRegistrationResp, err := hex.DecodeString(*parsedResp.SerializedResponse)
+	suite.Require().NoError(err)
+	registrationResp, err := suite.opaqueClient.Deserialize.RegistrationResponse(serializedRegistrationResp)
+	suite.Require().NoError(err)
+
+	registrationRecord, _, err := suite.opaqueClient.RegistrationFinalize(registrationResp, []byte(email), nil)
+	suite.Require().NoError(err)
+	serializedRecord := hex.EncodeToString(registrationRecord.Serialize())
+
+	finalizeBody, err := json.Marshal(controllers.RegistrationRecord{
+		SerializedRecord: &serializedRecord,
+	})
+	suite.Require().NoError(err)
+
+	// Signals once the server has received the request headers and started
+	// dispatching the request through the router
+	requestReceived := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requestReceived)
+		suite.router.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	bodyReader, bodyWriter := io.Pipe()
+	finalizeReq, err := http.NewRequest(http.MethodPost, server.URL+"/v2/accounts/password/finalize", bodyReader)
+	suite.Require().NoError(err)
+	finalizeReq.Header.Set("Content-Type", "application/json")
+	finalizeReq.Header.Set("Authorization", "Bearer "+token)
+
+	type finalizeResult struct {
+		resp *http.Response
+		err  error
+	}
+	resultCh := make(chan finalizeResult, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(finalizeReq)
+		resultCh <- finalizeResult{resp, err}
+	}()
+
+	select {
+	case <-requestReceived:
+	case <-time.After(5 * time.Second):
+		suite.FailNow("timed out waiting for server to receive request headers")
+	}
+
+	err = suite.ds.DB.Delete(&datastore.Verification{}, "id = ?", verificationID).Error
+	suite.Require().NoError(err)
+
+	_, err = bodyWriter.Write(finalizeBody)
+	suite.Require().NoError(err)
+	suite.Require().NoError(bodyWriter.Close())
+
+	var result finalizeResult
+	select {
+	case result = <-resultCh:
+	case <-time.After(5 * time.Second):
+		suite.FailNow("timed out waiting for finalize response")
+	}
+	suite.Require().NoError(result.err)
+	defer result.resp.Body.Close() //nolint:errcheck
+
+	suite.Equal(http.StatusNotFound, result.resp.StatusCode)
+	var errResp util.ErrorResponse
+	suite.Require().NoError(json.NewDecoder(result.resp.Body).Decode(&errResp))
+	suite.Require().NotNil(errResp.Code)
+	suite.Equal(util.ErrVerificationNotFound.Code, *errResp.Code)
+
+	account, err := suite.ds.GetAccount(nil, email)
+	suite.Require().NoError(err)
+	suite.Empty(account.OpaqueRegistration)
 }
 
 func (suite *AccountsTestSuite) TestRegistration() {
