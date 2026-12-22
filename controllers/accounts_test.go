@@ -273,6 +273,8 @@ func (suite *AccountsTestSuite) TestPasswordFinalizeVerificationDeletedBeforeBod
 	defer server.Close()
 
 	bodyReader, bodyWriter := io.Pipe()
+	defer bodyReader.Close() //nolint:errcheck
+	defer bodyWriter.Close() //nolint:errcheck
 	finalizeReq, err := http.NewRequest(http.MethodPost, server.URL+"/v2/accounts/password/finalize", bodyReader)
 	suite.Require().NoError(err)
 	finalizeReq.Header.Set("Content-Type", "application/json")
